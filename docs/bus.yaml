@@ -12,10 +12,22 @@ emits:
     data: '{skill_id}'
   mycroft.audio.speech.stop:
     when: tell the client to drop the sentences it holds and has not said
+  ovos.common_reading.fetch_content.{skill_id}:
+    when: asks the chosen provider for the item's text
+  ovos.common_reading.ping:
+    when: asks which reading providers are there
+  ovos.common_reading.search:
+    when: asks the reading providers for what was asked to be read
   ovos.common_reading.vocabulary.get:
     when: ask the providers that are already loaded for their vocabulary
     data: '{langs}'
 listens:
+  ovos.common_reading.fetch_content.response:
+    does: the chosen item's text, in paragraphs
+  ovos.common_reading.pong:
+    does: a provider is there
+  ovos.common_reading.search.response:
+    does: a provider's results
   ovos.common_reading.vocabulary:
     does: A provider says what it can read in one language (or that it is gone)
   recognizer_loop:audio_output_end:
