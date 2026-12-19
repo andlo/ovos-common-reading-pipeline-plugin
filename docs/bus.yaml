@@ -1,0 +1,24 @@
+# The bus messages this repo sends and hears – read by the Emkay technical manual
+# (emkay.ai/technical-manual), format: github.com/emkay-voice/design/blob/main/guide/bus.md
+
+emits:
+  intent.service.skills.activate:
+    when: mark this plugin as the currently active thing, so OVOS's global stop mechanism actually knows to call
+      our stop() when the user says 'stop'
+    data: '{skill_id, timeout}'
+  intent.service.skills.deactivate:
+    when: companion to _activate() above – same reasoning, replicates ConversationalSkill.deactivate()'s own bus
+      message directly, for the session message belongs to
+    data: '{skill_id}'
+  mycroft.audio.speech.stop:
+    when: tell the client to drop the sentences it holds and has not said
+  ovos.common_reading.vocabulary.get:
+    when: ask the providers that are already loaded for their vocabulary
+    data: '{langs}'
+listens:
+  ovos.common_reading.vocabulary:
+    does: A provider says what it can read in one language (or that it is gone)
+  recognizer_loop:audio_output_end:
+    does: knows Emkay finished speaking
+  recognizer_loop:utterance_start:
+    does: knows the user started speaking while it reads – to pause or stop
