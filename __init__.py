@@ -70,6 +70,7 @@ from ovos_bus_client.client import MessageBusClient
 from ovos_bus_client.message import Message, dig_for_message
 from ovos_bus_client.session import Session, SessionManager
 from ovos_bus_client.util import get_message_lang
+from ovos_bus_names import on_both
 from ovos_plugin_manager.templates.pipeline import ConfidenceMatcherPipeline, IntentHandlerMatch
 from ovos_utils.fakebus import FakeBus
 from ovos_workshop.app import OVOSAbstractApplication
@@ -1793,7 +1794,9 @@ class CommonReadingPipeline(ConfidenceMatcherPipeline, OVOSAbstractApplication):
             if _session_id(m) == reading.session_id and not reading.stopped.is_set():
                 window.started((m.data or {}).get("utterance"))
 
-        self.bus.on("recognizer_loop:audio_output_end", on_end)
+        # the old name and ovos.audio.output.ended (an alpha bus sends both): once,
+        # or one sentence said would count as two (ovos-bus-names)
+        off_end = on_both(self.bus, "recognizer_loop:audio_output_end", on_end)
         self.bus.on("recognizer_loop:utterance_start", on_start)
         try:
             for i, sentence in enumerate(sentences[bookmark:], start=bookmark):
@@ -1817,7 +1820,7 @@ class CommonReadingPipeline(ConfidenceMatcherPipeline, OVOSAbstractApplication):
             window.wait_for_room(reading.stopped, until_empty=True)
             mark_heard()
         finally:
-            self.bus.remove("recognizer_loop:audio_output_end", on_end)
+            off_end()
             self.bus.remove("recognizer_loop:utterance_start", on_start)
 
         if reading.stopped.is_set():
