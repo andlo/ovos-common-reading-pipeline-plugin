@@ -148,6 +148,11 @@ INTENT_FILES = {
 # declines a title or content type holding a phrase from this file
 # (locale/<lang>/news.voc); a language without one declines nothing.
 NEWS_VOC = "news.voc"
+# "Tell me your story" asks the device about itself, and a skill that tells
+# that (Emkay's about-emkay) comes later in the pipeline. A request that ends
+# with a phrase from this file is declined; "tell me your story about the
+# fox" still isn't.
+OWN_STORY_VOC = "own_story.voc"
 # ...and each intent name -> the method that handles its dispatch. ovos-core
 # dispatches a claimed utterance on "<skill_id>:<intent name>" (the
 # match_type match() returns) and ends the turn when that handler reports
@@ -670,7 +675,7 @@ class CommonReadingPipeline(ConfidenceMatcherPipeline, OVOSAbstractApplication):
         self._state_lock = threading.RLock()
         self._intent_containers = {}  # locale folder name -> trained padacioso IntentContainer
         self._containers_lock = threading.Lock()
-        self._news_words = {}  # locale folder name -> the phrases of its news.voc
+        self._declined_words = {}  # (locale folder name, voc file) -> its phrases
         # provider vocabulary: skill_id -> lang key -> {"content_types",
         # "collections", "titles"}, as announced (see COMMON_READING_VOCABULARY)
         self._vocab: Dict[str, Dict[str, dict]] = {}
@@ -919,24 +924,29 @@ class CommonReadingPipeline(ConfidenceMatcherPipeline, OVOSAbstractApplication):
             self._intent_containers[key] = container
             return container
 
-    def _news_phrases(self, lang) -> List[str]:
-        """The phrases in locale/<lang>/news.voc, folded with _fold()."""
+    def _phrases(self, lang, voc: str) -> List[str]:
+        """The phrases in locale/<lang>/<voc>, folded with _fold()."""
         lang_dir = self._locale_dir_for(lang)
-        key = os.path.basename(lang_dir)
-        if key not in self._news_words:
-            path = os.path.join(lang_dir, NEWS_VOC)
+        key = (os.path.basename(lang_dir), voc)
+        if key not in self._declined_words:
+            path = os.path.join(lang_dir, voc)
             phrases = []
             if os.path.isfile(path):
                 with open(path, encoding="utf-8") as f:
                     phrases = [_fold(line) for line in f
                                if line.strip() and not line.lstrip().startswith("#")]
-            self._news_words[key] = phrases
-        return self._news_words[key]
+            self._declined_words[key] = phrases
+        return self._declined_words[key]
+
+    def _asks_for_own_story(self, utterance: str, lang) -> bool:
+        """"Tell me your story": the device's own, not one to read."""
+        text = _fold(utterance).strip(" ?.!")
+        return any(re.search(rf"(?<!\w){re.escape(p)}$", text) for p in self._phrases(lang, OWN_STORY_VOC))
 
     def _asks_for_news(self, entities: dict, lang) -> bool:
         """Whether the title or content type match() captured names the
         news ("news", "latest news about france", "dagens nyheder")."""
-        phrases = self._news_phrases(lang)
+        phrases = self._phrases(lang, NEWS_VOC)
         for slot in ("title", "content_type"):
             text = _fold(entities.get(slot) or "")
             if text and any(re.search(rf"(?<!\w){re.escape(p)}(?!\w)", text) for p in phrases):
@@ -1157,7 +1167,7 @@ class CommonReadingPipeline(ConfidenceMatcherPipeline, OVOSAbstractApplication):
             parts = self._analyze(utterance, lang)
             if not parts or not (parts["content_type"] or parts["collection"]):
                 continue
-            if self._asks_for_news(parts, lang):
+            if self._asks_for_news(parts, lang) or self._asks_for_own_story(utterance, lang):
                 continue
             # a title a provider announced goes out the way it was announced
             parts["title"] = self._known_title(parts["title"], lang) or parts["title"]
