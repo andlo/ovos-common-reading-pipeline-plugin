@@ -130,7 +130,7 @@ when `mycroft.conf` doesn't set them:
 
 With `"player": "ovos-media"` the story is handed to
 [ovos-media](https://github.com/OpenVoiceOS/ovos-media) as a playlist with one entry per sentence. Each entry's uri
-is `tts//<lang>/<sentence>`, which [ovos-ocp-tts-plugin](https://github.com/emkay-voice/ovos-ocp-tts-plugin) renders in
+is `tts//<lang>/<sentence>#<number>`, which [ovos-ocp-tts-plugin](https://github.com/emkay-voice/ovos-ocp-tts-plugin) renders in
 the device's own voice through ovos-audio, so no second TTS engine is loaded. The player then does what players do:
 pause and resume, next and previous sentence ("go back a bit"), and the now-playing screen with the title, author
 and picture.
@@ -142,7 +142,9 @@ which sentence it is on): "continue" resumes a paused player, and after a stop t
 When the player has read the last sentence, the story closes with its source, as when this plugin reads it.
 
 It needs ovos-media running (with `"enable_old_audioservice": false`) and `ovos-ocp-tts-plugin` installed; without
-the plugin the story is read the usual way. This is a first version, discussed in
+the plugin (0.1.2 or newer) the story is read the usual way. ovos-media plays only for the device's own session, so a
+HiveMind satellite's story is read the usual way too, unless `"validate_source": false` is set under `media` in
+`mycroft.conf`. This is a first version, discussed in
 [OpenVoiceOS/ovos-media#240](https://github.com/OpenVoiceOS/ovos-media/issues/240). Not yet: narration (SSML pauses)
 is not passed on, and ovos-media says its own "end of the queue" before the story's closing line.
 

@@ -71,6 +71,7 @@ from ovos_bus_client.message import Message, dig_for_message
 from ovos_bus_client.session import Session, SessionManager
 from ovos_bus_client.util import get_message_lang
 from ovos_bus_names import on_both
+from ovos_config import Configuration
 from ovos_plugin_manager.templates.pipeline import ConfidenceMatcherPipeline, IntentHandlerMatch
 from ovos_utils.fakebus import FakeBus
 from ovos_workshop.app import OVOSAbstractApplication
@@ -245,7 +246,8 @@ OCP_RESUME = "ovos.common_play.resume"
 # is the sentence being read, so it moves the bookmark
 OCP_STATUS = "ovos.common_play.status"
 OCP_STATUS_RESPONSE = "ovos.common_play.status.response"
-OCP_PAUSED = 2  # ovos_utils.ocp.PlayerState.PAUSED
+# ovos_utils.ocp.PlayerState
+OCP_STOPPED, OCP_PLAYING, OCP_PAUSED = 0, 1, 2
 # ovos-media says this dialog only when a queue has played to its end (never
 # on a stop): the story has been read to the end
 OCP_QUEUE_FINISHED_DIALOG = "queue_finished"
@@ -1801,11 +1803,20 @@ class CommonReadingPipeline(ConfidenceMatcherPipeline, OVOSAbstractApplication):
         return str(self._option("player", PLAYER_SPEAK)).strip().lower()
 
     def _reads_through_media(self, session_id: str) -> bool:
-        """This session's last story was handed to ovos-media, so "pause"
-        and "continue" are the player's to do."""
+        """ovos-media has this session's story, playing or paused, so "pause"
+        and "continue" are the player's to do. Not after a stop, or when it
+        has gone on to something else."""
         with self._state_lock:
-            entry = self._session_entry(session_id)
-            return bool(entry and entry.get("media_reading"))
+            media = self._media
+            return bool(media and media["session_id"] == session_id and media["state"] != OCP_STOPPED)
+
+    @staticmethod
+    def _media_takes(session_id: str) -> bool:
+        """Whether ovos-media plays for this session: it drops what other
+        sessions than the device's own ask for, without a word, unless
+        "validate_source" is off in its settings."""
+        return session_id == DEFAULT_SESSION_ID or \
+            not (Configuration().get("media") or {}).get("validate_source", True)
 
     def _hand_to_media(self, message: Optional[Message], reading: _Reading,
                        sentences: List[str], bookmark: int) -> bool:
@@ -1814,12 +1825,17 @@ class CommonReadingPipeline(ConfidenceMatcherPipeline, OVOSAbstractApplication):
         voice by ovos-ocp-tts-plugin through ovos-audio, so the player does
         pause, resume, next and previous sentence, and shows what is read
         on its now-playing screen. False (and the story is read the usual
-        way) when the extractor is not installed."""
+        way) when the extractor is not installed, or the player does not play
+        for this session."""
         try:
-            from ovos_ocp_tts_plugin import tts_uri
+            from ovos_ocp_tts_plugin import reading_uris
         except ImportError:
-            self.log.error("player is ovos-media, but ovos-ocp-tts-plugin is not installed: "
-                           "reading it aloud the usual way")
+            self.log.error("player is ovos-media, but ovos-ocp-tts-plugin (0.1.2 or newer) is not "
+                           "installed: reading it aloud the usual way")
+            return False
+        if not self._media_takes(reading.session_id):
+            self.log.info(f"ovos-media does not play for session {reading.session_id}: "
+                          "reading it aloud the usual way")
             return False
         if not sentences:
             return False
@@ -1834,19 +1850,18 @@ class CommonReadingPipeline(ConfidenceMatcherPipeline, OVOSAbstractApplication):
                   # ocp-pipeline maps BOOK to AUDIOBOOK on this side
                   "media_type": MediaType.AUDIOBOOK,
                   "skill_id": self.skill_id}
-        playlist = [MediaEntry(uri=tts_uri(sentence, lang), **shared).as_dict
-                    for sentence in sentences]
+        playlist = [MediaEntry(uri=uri, **shared).as_dict for uri in reading_uris(sentences, lang)]
         start = playlist[min(bookmark, len(playlist) - 1)]
         if reading.stopped.is_set():
             return True  # stopped before it started: nothing to hand over
         data = {"media": start, "playlist": playlist}
         play = message.forward(OCP_PLAY, data) if message else Message(OCP_PLAY, data)
         with self._state_lock:
-            self._session_entry(reading.session_id, create=True)["media_reading"] = True
+            # "state" is None until the player has started on it
             self._media = {"session_id": reading.session_id, "candidate": candidate,
                            "key": self._progress_key(candidate), "size": len(playlist),
                            "title": shared["title"], "position": min(bookmark, len(playlist) - 1),
-                           "message": message}
+                           "message": message, "state": None}
         self._follow_media()
         self.bus.emit(play)
         # the player has it now: this plugin is no longer reading it, but
@@ -1866,13 +1881,25 @@ class CommonReadingPipeline(ConfidenceMatcherPipeline, OVOSAbstractApplication):
 
     def _on_media_status(self, message: Message):
         """The player moved to another sentence of the story: that many have
-        been heard, so that is where "continue" starts after a stop."""
+        been heard, so that is where "continue" starts after a stop. Also
+        keeps track of whether the player still has the story."""
         data = message.data or {}
+        state = data.get("player_state")
         with self._state_lock:
             media = self._media
-            if not media or data.get("playlist_size") != media["size"] or \
-                    data.get("title") != media["title"]:
-                return  # not the story
+            if not media:
+                return
+            # until it has started, the player may still report what it had before
+            started = media["state"] is not None
+            if not self._is_the_story(data, media):
+                if started and data.get("title"):
+                    self._media = None  # it plays something else now
+                elif started and state == OCP_STOPPED:
+                    # at the end of a track and after a stop it has no title
+                    media["state"] = OCP_STOPPED
+                return
+            if started or state in (OCP_PLAYING, OCP_PAUSED):
+                media["state"] = state
             position = data.get("playlist_position")
             if not isinstance(position, int) or position == media["position"]:
                 return
@@ -1895,7 +1922,6 @@ class CommonReadingPipeline(ConfidenceMatcherPipeline, OVOSAbstractApplication):
             entry = self._session_entry(media["session_id"], create=True)
             entry["progress"].pop(media["key"], None)
             entry["progress_splitter"].pop(media["key"], None)
-            entry.pop("media_reading", None)
             if entry.get("last_content") == media["candidate"]:
                 entry["last_content"] = None
                 entry.pop("last_lang", None)
@@ -1911,10 +1937,19 @@ class CommonReadingPipeline(ConfidenceMatcherPipeline, OVOSAbstractApplication):
         else:
             self.speak_dialog('finished_reading_unsourced')
 
+    @staticmethod
+    def _is_the_story(status: dict, media: dict) -> bool:
+        """Whether the player's status is about the story it was handed."""
+        return status.get("playlist_size") == media["size"] and status.get("title") == media["title"]
+
     def _media_is_paused(self) -> bool:
-        """Whether the player is paused (rather than stopped or gone)."""
+        """Whether the player is paused in the story (rather than stopped,
+        gone, or paused in something else)."""
         reply = self.bus.wait_for_response(Message(OCP_STATUS), OCP_STATUS_RESPONSE, timeout=1.0)
-        return bool(reply) and (reply.data or {}).get("player_state") == OCP_PAUSED
+        with self._state_lock:
+            media = self._media
+        return bool(reply and media) and self._is_the_story(reply.data or {}, media) and \
+            reply.data.get("player_state") == OCP_PAUSED
 
     def _read_sentences(self, message: Optional[Message], reading: _Reading, bookmark):
         candidate = reading.candidate
@@ -1959,8 +1994,8 @@ class CommonReadingPipeline(ConfidenceMatcherPipeline, OVOSAbstractApplication):
                 self._hand_to_media(message, reading, sentences, bookmark):
             return
         with self._state_lock:
-            entry = self._session_entry(reading.session_id, create=True)
-            entry.pop("media_reading", None)
+            if self._media and self._media["session_id"] == reading.session_id:
+                self._media = None  # this plugin reads to the session now
         # The floor follows the configured speaking rate when that is the faster one.
         fastest = max(self._positive_option("fastest_chars_per_second", FASTEST_CHARS_PER_SECOND),
                       self._positive_option("chars_per_second", SPOKEN_CHARS_PER_SECOND))
