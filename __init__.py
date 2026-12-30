@@ -983,6 +983,7 @@ class CommonReadingPipeline(ConfidenceMatcherPipeline, OVOSAbstractApplication):
                                       for k, v in (data.get("content_types") or {}).items()},
                     "collections": [str(c) for c in (data.get("collections") or [])],
                     "titles": [str(t) for t in (data.get("titles") or [])],
+                    "own": [str(o) for o in (data.get("own") or [])],
                 }
                 self._vocab.setdefault(skill_id, {})[_lang_key(data.get("lang"))] = entry
             self._indexes.clear()
@@ -1112,6 +1113,17 @@ class CommonReadingPipeline(ConfidenceMatcherPipeline, OVOSAbstractApplication):
         title = self._strip_edges(" ".join(rest.split()), lang) or None
         return {"content_type": content_type, "collection": collection, "title": title}
 
+    def _reads_itself(self, utterance: str, lang) -> bool:
+        """Whether the sentence names something a skill reads itself, with
+        its own intents ("own" in its vocabulary): "read Emkay Out Loud" is
+        for the magazine's skill, which shows its pictures and hears
+        "next", and not for a provider called Emkay."""
+        text, primary = _norm(utterance), _lang_key(lang).split("-")[0]
+        with self._vocab_lock:
+            names = {_norm(o) for per_lang in self._vocab.values() for vlang, entry in per_lang.items()
+                     if vlang.split("-")[0] == primary for o in entry.get("own", [])}
+        return any(re.search(rf"(?<!\w){re.escape(n)}(?!\w)", text) for n in names if n)
+
     def _known_title(self, title: Optional[str], lang) -> Optional[str]:
         """The announced title `title` names, or None. Exact after dropping
         articles; close (TITLE_MATCH_THRESHOLD) only for longer titles, so
@@ -1167,6 +1179,8 @@ class CommonReadingPipeline(ConfidenceMatcherPipeline, OVOSAbstractApplication):
             parts = self._analyze(utterance, lang)
             if not parts or not (parts["content_type"] or parts["collection"]):
                 continue
+            if self._reads_itself(utterance, lang):
+                continue
             if self._asks_for_news(parts, lang) or self._asks_for_own_story(utterance, lang):
                 continue
             # a title a provider announced goes out the way it was announced
@@ -1192,7 +1206,7 @@ class CommonReadingPipeline(ConfidenceMatcherPipeline, OVOSAbstractApplication):
         intent matches the sentence gets it first."""
         for utterance in utterances:
             parts = self._analyze(utterance, lang)
-            if not parts or parts["content_type"] or parts["collection"]:
+            if not parts or parts["content_type"] or parts["collection"] or self._reads_itself(utterance, lang):
                 continue
             title = self._known_title(parts["title"], lang)
             if title and not self._asks_for_news({"title": title}, lang):
