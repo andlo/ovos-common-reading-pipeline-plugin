@@ -146,7 +146,7 @@ the plugin (0.1.2 or newer) the story is read the usual way. ovos-media plays on
 HiveMind satellite's story is read the usual way too, unless `"validate_source": false` is set under `media` in
 `mycroft.conf`. This is a first version, discussed in
 [OpenVoiceOS/ovos-media#240](https://github.com/OpenVoiceOS/ovos-media/issues/240). Not yet: narration (SSML pauses)
-is not passed on, and ovos-media says its own "end of the queue" before the story's closing line.
+is not passed on. ovos-media before 4.2 also says its own "end of the queue" at the end of a story.
 
 ### How a request is recognised
 

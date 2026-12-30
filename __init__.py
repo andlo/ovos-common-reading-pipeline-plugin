@@ -243,15 +243,17 @@ OCP_PLAY = "ovos.common_play.play"
 OCP_PAUSE = "ovos.common_play.pause"
 OCP_RESUME = "ovos.common_play.resume"
 OCP_STOP = "ovos.common_play.stop"
+OCP_NEXT = "ovos.common_play.next"
 # ovos-media reports its state after every change of track: playlist_position
 # is the sentence being read, so it moves the bookmark
 OCP_STATUS = "ovos.common_play.status"
 OCP_STATUS_RESPONSE = "ovos.common_play.status.response"
 # ovos_utils.ocp.PlayerState
 OCP_STOPPED, OCP_PLAYING, OCP_PAUSED = 0, 1, 2
-# ovos-media says this dialog only when a queue has played to its end (never
-# on a stop): the story has been read to the end
-OCP_QUEUE_FINISHED_DIALOG = "queue_finished"
+# The player reports "stopped" and then "playing" a few milliseconds apart when
+# it starts, and the bus runs handlers side by side, so they can be heard the
+# other way round: a "stopped" this soon (seconds) after "playing" is not one
+OCP_STARTING = 1.0
 
 # A '.' after one of these is not the end of a sentence ("Mr. Fox", "z.B.").
 # Lower case, without the final dot. Deliberately no bare "no": "No." is a
@@ -1859,14 +1861,17 @@ class CommonReadingPipeline(ConfidenceMatcherPipeline, OVOSAbstractApplication):
         start = playlist[min(bookmark, len(playlist) - 1)]
         if reading.stopped.is_set():
             return True  # stopped before it started: nothing to hand over
-        data = {"media": start, "playlist": playlist}
+        # the story ends with its own closing line, not with the player's
+        # "the queue has finished" (ovos-media 4.2 and newer)
+        data = {"media": start, "playlist": playlist, "announce_end": False}
         play = message.forward(OCP_PLAY, data) if message else Message(OCP_PLAY, data)
         with self._state_lock:
             # "state" is None until the player has started on it
             self._media = {"session_id": reading.session_id, "candidate": candidate,
                            "key": self._progress_key(candidate), "size": len(playlist),
                            "title": shared["title"], "position": min(bookmark, len(playlist) - 1),
-                           "message": message, "state": None}
+                           "message": message, "state": None, "since": 0,
+                           "skipped": False}
         self._follow_media()
         self.bus.emit(play)
         # the player has it now: this plugin is no longer reading it, but
@@ -1887,19 +1892,19 @@ class CommonReadingPipeline(ConfidenceMatcherPipeline, OVOSAbstractApplication):
         self._speak_dialog_and_wait('stop_reading')
 
     def _follow_media(self):
-        """Listen to the player once: its status moves the bookmark, and its
-        end-of-queue dialog says the story has been read to the end."""
+        """Listen to the player once: its status moves the bookmark and says
+        when the story has been read to the end."""
         if self._media_listening:
             return
         self._media_listening = True
         self.bus.on(OCP_STATUS_RESPONSE, self._on_media_status)
-        for topic in {SPEAK_TOPIC, "speak"}:
-            self.bus.on(topic, self._on_media_speak)
+        self.bus.on(OCP_NEXT, self._on_media_next)
 
     def _on_media_status(self, message: Message):
         """The player moved to another sentence of the story: that many have
         been heard, so that is where "continue" starts after a stop. Also
-        keeps track of whether the player still has the story."""
+        keeps track of whether the player still has the story, or has read
+        it to the end."""
         data = message.data or {}
         state = data.get("player_state")
         with self._state_lock:
@@ -1908,8 +1913,12 @@ class CommonReadingPipeline(ConfidenceMatcherPipeline, OVOSAbstractApplication):
                 return
             # until it has started, the player may still report what it had before
             started = media["state"] is not None
-            moved = False
-            if not self._is_the_story(data, media):
+            moved = let_go = False
+            finished = self._is_the_end(data, media)
+            if finished:
+                self._media = None
+                self._forget_finished(media)
+            elif not self._is_the_story(data, media):
                 let_go = started and bool(data.get("title"))
                 if let_go:
                     self._media = None  # it plays something else now
@@ -1917,42 +1926,59 @@ class CommonReadingPipeline(ConfidenceMatcherPipeline, OVOSAbstractApplication):
                     # at the end of a track and after a stop it has no title
                     media["state"] = OCP_STOPPED
             else:
-                let_go = False
-                if started or state in (OCP_PLAYING, OCP_PAUSED):
+                if not started and state in (OCP_PLAYING, OCP_PAUSED):
+                    media["state"], media["since"] = state, time.monotonic()
+                elif started and not (state == OCP_STOPPED and
+                                      time.monotonic() - media["since"] < OCP_STARTING):
                     media["state"] = state
                 position = data.get("playlist_position")
                 moved = isinstance(position, int) and position != media["position"]
                 if moved:
-                    media["position"] = position
+                    media["position"], media["skipped"] = position, False
                     entry = self._session_entry(media["session_id"], create=True)
                     entry["progress"][media["key"]] = position
                     entry["progress_splitter"][media["key"]] = SPLITTER_VERSION
-        if let_go:
+        if finished:
+            if media["skipped"]:
+                # past the end the player says it stopped, but the last
+                # sentence is still being heard
+                self.bus.emit(message.forward(OCP_STOP, {}))
+            self._store_settings()
+            self._deactivate(media["message"])
+            self._say_finished(media["message"], media["candidate"])
+        elif let_go:
             # "stop" is for what plays now
             self._deactivate(media["message"])
         elif moved:
             self._store_settings()
 
-    def _on_media_speak(self, message: Message):
-        """The player says its queue has finished: when that was on the
-        story's last sentence, the story is over, as if read here."""
-        if ((message.data or {}).get("meta") or {}).get("dialog") != OCP_QUEUE_FINISHED_DIALOG:
-            return
+    def _on_media_next(self, _message: Message):
+        """"Next" on the last sentence ends the story too."""
         with self._state_lock:
-            media = self._media
-            if not media or media["position"] != media["size"] - 1:
-                return
-            self._media = None
-            entry = self._session_entry(media["session_id"], create=True)
-            entry["progress"].pop(media["key"], None)
-            entry["progress_splitter"].pop(media["key"], None)
-            if entry.get("last_content") == media["candidate"]:
-                entry["last_content"] = None
-                entry.pop("last_lang", None)
-            self._forget_session_if_empty(media["session_id"])
-        self._store_settings()
-        self._deactivate(media["message"])
-        self._say_finished(media["message"], media["candidate"])
+            if self._media:
+                self._media["skipped"] = True
+
+    @staticmethod
+    def _is_the_end(status: dict, media: dict) -> bool:
+        """Whether the player stopped because the last sentence was over, and
+        not because somebody stopped it there. A track that ends by itself
+        has emptied now-playing before the player reports that it stopped; a
+        stop is reported with the title still there."""
+        return media["state"] is not None and \
+            status.get("player_state") == OCP_STOPPED and \
+            status.get("playlist_size") == media["size"] and \
+            status.get("playlist_position") == media["size"] - 1 and \
+            (not status.get("title") or media["skipped"])
+
+    def _forget_finished(self, media: dict):
+        """Nothing is left to continue. Callers hold _state_lock."""
+        entry = self._session_entry(media["session_id"], create=True)
+        entry["progress"].pop(media["key"], None)
+        entry["progress_splitter"].pop(media["key"], None)
+        if entry.get("last_content") == media["candidate"]:
+            entry["last_content"] = None
+            entry.pop("last_lang", None)
+        self._forget_session_if_empty(media["session_id"])
 
     def _say_finished(self, message: Optional[Message], candidate: dict):
         """The story's closing line (with its source), to the session that
