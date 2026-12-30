@@ -48,7 +48,8 @@ class Recorder:
             return [(t, m) for t, m in self.messages if m.msg_type == msg_type]
 
 
-def _start(tmp_path, monkeypatch, sentences=SENTENCES, reports_playback=True):
+def _start(tmp_path, monkeypatch, sentences=SENTENCES, reports_playback=True,
+           ends=("recognizer_loop:audio_output_end",)):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     real_sleep = time.sleep
     # the 2 s search window is a plain sleep; a FakeBus provider answers at once
@@ -76,7 +77,8 @@ def _start(tmp_path, monkeypatch, sentences=SENTENCES, reports_playback=True):
             real_sleep(0.02)
             bus.emit(message.forward("recognizer_loop:audio_output_start"))
             real_sleep(PLAYBACK)
-            bus.emit(message.forward("recognizer_loop:audio_output_end"))
+            for end in ends:
+                bus.emit(message.forward(end))
 
     threading.Thread(target=speaker, daemon=True).start()
 
@@ -107,6 +109,15 @@ def _start(tmp_path, monkeypatch, sentences=SENTENCES, reports_playback=True):
 @pytest.fixture
 def live(tmp_path, monkeypatch):
     plugin, bus = _start(tmp_path, monkeypatch)
+    yield plugin, bus
+    plugin.stop()
+
+
+@pytest.fixture
+def alpha(tmp_path, monkeypatch):
+    """A bus on OVOS' alpha channel: each end of a sentence comes under its
+    old name and its ovos.* name."""
+    plugin, bus = _start(tmp_path, monkeypatch, ends=("ovos.audio.output.ended", "recognizer_loop:audio_output_end"))
     yield plugin, bus
     plugin.stop()
 
@@ -242,6 +253,26 @@ def test_never_more_than_three_sentences_are_out_unsaid(live):
         elif m.msg_type == "recognizer_loop:audio_output_end" and reading and held:
             held -= 1
     assert most == module.READ_AHEAD == 3
+
+
+def test_an_end_under_both_names_is_one_end(alpha):
+    """The end of a sentence comes twice on an alpha bus: counted once, or
+    the reader would send further ahead than READ_AHEAD."""
+    plugin, bus = alpha
+    events = Recorder(bus, "speak", "ovos.audio.output.ended")
+
+    _dispatch(plugin, bus, "alice", "read_content", {"title": "rapunzel"})
+    plugin._readings["alice"].thread.join(60)
+
+    held, most = 0, 0
+    for _, m in events.messages:
+        if m.msg_type == "speak" and m.data["utterance"] in SENTENCES:
+            held += 1
+            most = max(most, held)
+        elif m.msg_type == "ovos.audio.output.ended" and held:
+            held -= 1
+    assert most == module.READ_AHEAD == 3
+    assert [m.data["utterance"] for _, m in events.of("speak") if m.data["utterance"] in SENTENCES] == SENTENCES
 
 
 def test_two_sessions_read_side_by_side_and_stop_separately(live):

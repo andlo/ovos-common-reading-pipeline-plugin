@@ -559,6 +559,10 @@ ovos.common_reading.vocabulary
   "fairy tale" and their equivalents in the 8 languages are built in
   (canonical `"story"`).
 - `collections`: the friendly names (below) in this language.
+- `own`: optional, and not for providers: names of something the skill
+  reads itself, with its own intents. A sentence with one of them is left
+  to that skill, also when a collection is part of it ("read Emkay Out
+  Loud" when there is a provider called "Emkay"). A skill can send this alone.
 - `titles`: optional. What the `-low` stage recognises as a bare title
   ("tell me the little mermaid"). Leave out titles that are also
   everyday phrases.

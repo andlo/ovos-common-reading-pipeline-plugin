@@ -1,4 +1,5 @@
 padacioso
 ovos-workshop
 ovos-bus-client
+ovos-bus-names>=0.1.0a1
 ovos-plugin-manager
