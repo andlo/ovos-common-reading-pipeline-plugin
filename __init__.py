@@ -242,6 +242,7 @@ PLAYER_OVOS_MEDIA = "ovos-media"
 OCP_PLAY = "ovos.common_play.play"
 OCP_PAUSE = "ovos.common_play.pause"
 OCP_RESUME = "ovos.common_play.resume"
+OCP_STOP = "ovos.common_play.stop"
 # ovos-media reports its state after every change of track: playlist_position
 # is the sentence being read, so it moves the bookmark
 OCP_STATUS = "ovos.common_play.status"
@@ -1297,7 +1298,8 @@ class CommonReadingPipeline(ConfidenceMatcherPipeline, OVOSAbstractApplication):
         True exactly when the session asking has a story to interrupt;
         a story read to somebody else does not make this session's
         "stop" ours."""
-        return self._is_reading(_session_id(message))
+        session_id = _session_id(message)
+        return self._is_reading(session_id) or self._reads_through_media(session_id)
 
     def stop_session(self, session: Session) -> bool:
         """Stop the story of the session that said "stop", and only that one.
@@ -1328,6 +1330,9 @@ class CommonReadingPipeline(ConfidenceMatcherPipeline, OVOSAbstractApplication):
 
         The confirmation and the deactivation go to the stop message in
         flight, i.e. to the session that asked."""
+        if self._reads_through_media(session.session_id):
+            self._stop_media(session)
+            return True
         if self._stop_reading(session.session_id) is None:
             return False
         self._drop_read_ahead()
@@ -1869,6 +1874,18 @@ class CommonReadingPipeline(ConfidenceMatcherPipeline, OVOSAbstractApplication):
         self._finish_reading(message, reading)
         return True
 
+    def _stop_media(self, session: Session):
+        """"Stop" while the player has the story. ovos-core sends it to the
+        skill that was active last, and that is this plugin, so the player
+        does not hear it by itself. The bookmark stays for "continue"."""
+        message = dig_for_message() or Message("", context={"session": session.serialize()})
+        with self._state_lock:
+            if self._media:
+                self._media["state"] = OCP_STOPPED
+        self.bus.emit(message.forward(OCP_STOP, {}))
+        self._deactivate(message)
+        self._speak_dialog_and_wait('stop_reading')
+
     def _follow_media(self):
         """Listen to the player once: its status moves the bookmark, and its
         end-of-queue dialog says the story has been read to the end."""
@@ -1891,23 +1908,30 @@ class CommonReadingPipeline(ConfidenceMatcherPipeline, OVOSAbstractApplication):
                 return
             # until it has started, the player may still report what it had before
             started = media["state"] is not None
+            moved = False
             if not self._is_the_story(data, media):
-                if started and data.get("title"):
+                let_go = started and bool(data.get("title"))
+                if let_go:
                     self._media = None  # it plays something else now
                 elif started and state == OCP_STOPPED:
                     # at the end of a track and after a stop it has no title
                     media["state"] = OCP_STOPPED
-                return
-            if started or state in (OCP_PLAYING, OCP_PAUSED):
-                media["state"] = state
-            position = data.get("playlist_position")
-            if not isinstance(position, int) or position == media["position"]:
-                return
-            media["position"] = position
-            entry = self._session_entry(media["session_id"], create=True)
-            entry["progress"][media["key"]] = position
-            entry["progress_splitter"][media["key"]] = SPLITTER_VERSION
-        self._store_settings()
+            else:
+                let_go = False
+                if started or state in (OCP_PLAYING, OCP_PAUSED):
+                    media["state"] = state
+                position = data.get("playlist_position")
+                moved = isinstance(position, int) and position != media["position"]
+                if moved:
+                    media["position"] = position
+                    entry = self._session_entry(media["session_id"], create=True)
+                    entry["progress"][media["key"]] = position
+                    entry["progress_splitter"][media["key"]] = SPLITTER_VERSION
+        if let_go:
+            # "stop" is for what plays now
+            self._deactivate(media["message"])
+        elif moved:
+            self._store_settings()
 
     def _on_media_speak(self, message: Message):
         """The player says its queue has finished: when that was on the
@@ -1927,6 +1951,7 @@ class CommonReadingPipeline(ConfidenceMatcherPipeline, OVOSAbstractApplication):
                 entry.pop("last_lang", None)
             self._forget_session_if_empty(media["session_id"])
         self._store_settings()
+        self._deactivate(media["message"])
         self._say_finished(media["message"], media["candidate"])
 
     def _say_finished(self, message: Optional[Message], candidate: dict):

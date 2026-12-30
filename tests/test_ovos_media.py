@@ -88,6 +88,7 @@ class FakePlayer:
         bus.on(module.OCP_PLAY, self.on_play)
         bus.on(module.OCP_PAUSE, lambda m: setattr(self, "state", 2))
         bus.on(module.OCP_RESUME, lambda m: setattr(self, "state", 1))
+        bus.on(module.OCP_STOP, lambda m: self.stop())
         bus.on(module.OCP_STATUS, lambda m: bus.emit(m.response(self.status())))
 
     def on_play(self, message):
@@ -317,3 +318,45 @@ def test_a_player_that_takes_every_session_gets_the_satellites_story(media, monk
     seen = Recorder(bus, module.OCP_PLAY)
     _read(plugin, bus, session_id="satellite")
     assert len(seen.of(module.OCP_PLAY)) == 1
+
+
+DEACTIVATE = "intent.service.skills.deactivate"
+
+
+def _stop(plugin):
+    """"Stop", sent to this plugin as the skill that was active last."""
+    from conftest import session_message
+    message = session_message("default", f"{plugin.skill_id}.stop", lang="en-us")
+    can_stop = plugin.can_stop(message)
+    plugin._handle_session_stop(message)
+    return can_stop
+
+
+@pytest.mark.parametrize("paused", [False, True])
+def test_stop_stops_the_player_the_first_time(player, paused):
+    plugin, bus, fake = player
+    seen = Recorder(bus, module.OCP_STOP, "speak", DEACTIVATE)
+    _read(plugin, bus)
+    fake.go_to(5)
+    if paused:
+        _dispatch(plugin, bus, "default", "pause")
+    assert _stop(plugin)
+    [(_, stop)] = seen.of(module.OCP_STOP)
+    assert stop.context["session"]["session_id"] == "default"
+    assert fake.state == 0 and seen.of(DEACTIVATE)
+    assert [m for _, m in seen.of("speak") if (m.data.get("meta") or {}).get("dialog") == "stop_reading"]
+    assert not plugin._reads_through_media("default")
+    key = plugin._progress_key(plugin._last_content("default"))
+    assert plugin.settings["sessions"]["default"]["progress"][key] == 5  # "continue" knows where
+
+
+@pytest.mark.parametrize("over", ["finish", "play_song"])
+def test_stop_is_not_ours_when_the_story_is_over(player, over):
+    plugin, bus, fake = player
+    seen = Recorder(bus, module.OCP_STOP, DEACTIVATE)
+    _read(plugin, bus)
+    seen_before = len(seen.of(DEACTIVATE))
+    getattr(fake, over)()
+    assert len(seen.of(DEACTIVATE)) == seen_before + 1
+    assert not _stop(plugin)
+    assert not seen.of(module.OCP_STOP)

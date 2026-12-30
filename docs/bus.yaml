@@ -21,6 +21,8 @@ emits:
     when: '"continue" while ovos-media is paused in the story'
   ovos.common_play.status:
     when: asks ovos-media whether it is paused in the story
+  ovos.common_play.stop:
+    when: '"stop" while ovos-media has the story'
   ovos.common_reading.fetch_content.{skill_id}:
     when: asks the chosen provider for the item's text
   ovos.common_reading.ping:
