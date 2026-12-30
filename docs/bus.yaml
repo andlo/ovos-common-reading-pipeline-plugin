@@ -16,13 +16,13 @@ emits:
     when: '"pause" while ovos-media reads the story ("player": "ovos-media")'
   ovos.common_play.play:
     when: hands the story to ovos-media, one entry per sentence ("player": "ovos-media")
-    data: '{media, playlist}'
+    data: '{announce_end, media, playlist}'
   ovos.common_play.resume:
     when: '"continue" while ovos-media is paused in the story'
   ovos.common_play.status:
     when: asks ovos-media whether it is paused in the story
   ovos.common_play.stop:
-    when: '"stop" while ovos-media has the story'
+    when: '"stop" while ovos-media has the story, and "next" on its last sentence'
   ovos.common_reading.fetch_content.{skill_id}:
     when: asks the chosen provider for the item's text
   ovos.common_reading.ping:
@@ -33,8 +33,10 @@ emits:
     when: ask the providers that are already loaded for their vocabulary
     data: '{langs}'
 listens:
+  ovos.common_play.next:
+    does: '"next" on the last sentence ends the story'
   ovos.common_play.status.response:
-    does: moves the bookmark to the sentence ovos-media is at, and notices when it has let go of the story
+    does: moves the bookmark to the sentence ovos-media is at, and notices when the story is over or the player has let go of it
   ovos.common_reading.fetch_content.response:
     does: the chosen item's text, in paragraphs
   ovos.common_reading.pong:
@@ -47,5 +49,3 @@ listens:
     does: knows Emkay finished speaking
   recognizer_loop:utterance_start:
     does: knows the user started speaking while it reads – to pause or stop
-  speak:
-    does: hears ovos-media say that its queue has finished, so the story is over
