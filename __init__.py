@@ -477,6 +477,42 @@ def migrate_bookmark(paragraphs: List[str], legacy_index: int) -> int:
     return index
 
 
+def bookmark_place(sentences: List[str], bookmark: int) -> List[str]:
+    """What a bookmark points at: the sentence it starts at, with the one
+    before and the one after. A provider may give another text next time
+    (an introduction only the first time, today's horoscope, a translation
+    that failed), and then the number alone points somewhere else."""
+    def at(i):
+        return sentences[i] if 0 <= i < len(sentences) else ""
+    return [at(bookmark - 1), at(bookmark), at(bookmark + 1)]
+
+
+def find_bookmark(sentences: List[str], bookmark: int, place) -> int:
+    """Where a bookmark is in `sentences`, which may have changed since it
+    was saved. The sentence it starts at is looked for (at the very end, the
+    one before it); where it is more than once, as in a tale that repeats
+    itself, the sentences around it decide, then the one nearest the old
+    number. Not there at all: the text is another one, so it starts from the
+    beginning. A bookmark saved without its place is used as it is."""
+    if not bookmark or not isinstance(place, list) or len(place) != 3:
+        return bookmark
+    before, here, after = (_norm(x) for x in place)
+    text = [_norm(x) for x in sentences]
+    if here:
+        found = [i for i, t in enumerate(text) if t == here]
+    elif before:
+        found = [i + 1 for i, t in enumerate(text) if t == before]
+    else:
+        return bookmark
+    if not found:
+        return 0
+
+    def fits(i):
+        return (bool(before) and 0 < i <= len(text) and text[i - 1] == before) + \
+            (bool(after) and i + 1 < len(text) and text[i + 1] == after)
+    return max(found, key=lambda i: (fits(i), -abs(i - bookmark)))
+
+
 def _norm(text: str) -> str:
     """_fold(), with hyphens and apostrophes as spaces and other
     punctuation dropped: "Raconte-moi l'histoire!" -> "raconte moi l
@@ -773,6 +809,7 @@ class CommonReadingPipeline(ConfidenceMatcherPipeline, OVOSAbstractApplication):
                 "last_lang": <language it was found in, e.g. "fr-FR">,
                 "progress": {"<skill_id>::<content_id>": <sentences heard>},
                 "progress_splitter": {"<skill_id>::<content_id>": SPLITTER_VERSION},
+                "progress_place": {"<skill_id>::<content_id>": [before, sentence, after]},
                 "touched": <unix time of the last write>,
             }
 
@@ -792,6 +829,7 @@ class CommonReadingPipeline(ConfidenceMatcherPipeline, OVOSAbstractApplication):
         entry.setdefault("last_content", None)
         entry.setdefault("progress", {})
         entry.setdefault("progress_splitter", {})
+        entry.setdefault("progress_place", {})
         if create:
             entry["touched"] = time.time()
             self._forget_old_sessions(sessions)
@@ -1870,7 +1908,7 @@ class CommonReadingPipeline(ConfidenceMatcherPipeline, OVOSAbstractApplication):
             self._media = {"session_id": reading.session_id, "candidate": candidate,
                            "key": self._progress_key(candidate), "size": len(playlist),
                            "title": shared["title"], "position": min(bookmark, len(playlist) - 1),
-                           "message": message, "state": None, "since": 0,
+                           "message": message, "state": None, "since": 0, "sentences": sentences,
                            "skipped": False}
         self._follow_media()
         self.bus.emit(play)
@@ -1938,6 +1976,7 @@ class CommonReadingPipeline(ConfidenceMatcherPipeline, OVOSAbstractApplication):
                     entry = self._session_entry(media["session_id"], create=True)
                     entry["progress"][media["key"]] = position
                     entry["progress_splitter"][media["key"]] = SPLITTER_VERSION
+                    entry["progress_place"][media["key"]] = bookmark_place(media["sentences"], position)
         if finished:
             if media["skipped"]:
                 # past the end the player says it stopped, but the last
@@ -1975,6 +2014,7 @@ class CommonReadingPipeline(ConfidenceMatcherPipeline, OVOSAbstractApplication):
         entry = self._session_entry(media["session_id"], create=True)
         entry["progress"].pop(media["key"], None)
         entry["progress_splitter"].pop(media["key"], None)
+        entry["progress_place"].pop(media["key"], None)
         if entry.get("last_content") == media["candidate"]:
             entry["last_content"] = None
             entry.pop("last_lang", None)
@@ -2040,6 +2080,10 @@ class CommonReadingPipeline(ConfidenceMatcherPipeline, OVOSAbstractApplication):
             versions = self._session_entry(reading.session_id, create=True)["progress_splitter"]
             if bookmark and versions.get(key) != SPLITTER_VERSION:
                 bookmark = migrate_bookmark(paragraphs, bookmark)
+            # the text may have changed since the stop: the bookmark goes on
+            # from the same sentence, not from the same number (#61)
+            place = self._session_entry(reading.session_id, create=True)["progress_place"].get(key)
+            bookmark = find_bookmark(sentences, bookmark, place)
 
         if self._player() == PLAYER_OVOS_MEDIA and \
                 self._hand_to_media(message, reading, sentences, bookmark):
@@ -2062,6 +2106,7 @@ class CommonReadingPipeline(ConfidenceMatcherPipeline, OVOSAbstractApplication):
                 entry = self._session_entry(reading.session_id, create=True)
                 entry["progress"][key] = bookmark + window.heard
                 entry["progress_splitter"][key] = SPLITTER_VERSION
+                entry["progress_place"][key] = bookmark_place(sentences, bookmark + window.heard)
 
         def on_end(m):
             # A pause or stop makes ovos-audio cut the sentence off and report
@@ -2109,6 +2154,7 @@ class CommonReadingPipeline(ConfidenceMatcherPipeline, OVOSAbstractApplication):
             entry = self._session_entry(reading.session_id, create=True)
             entry["progress"].pop(key, None)
             entry["progress_splitter"].pop(key, None)
+            entry["progress_place"].pop(key, None)
             if entry.get("last_content") == candidate:
                 entry["last_content"] = None
                 entry.pop("last_lang", None)

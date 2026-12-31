@@ -293,11 +293,18 @@ Bookmarks live in the plugin's settings file, per session:
       "last_lang": "fr-FR",
       "progress": {"<skill_id>::<content_id>": 12},
       "progress_splitter": {"<skill_id>::<content_id>": 2},
+      "progress_place": {"<skill_id>::<content_id>": ["before", "the sentence", "after"]},
       "touched": 1790000000.0
     }
   }
 }
 ```
+
+The bookmark keeps the sentence it stopped at, with the one before and the
+one after. A provider may give another text the next time: an introduction
+only the first time, a horoscope that is new every day, or English because
+the translator failed. Then "continue" finds the sentence in the new text and
+goes on there, and if it isn't there, the story starts from the beginning.
 
 The 50 most recently used sessions are kept, plus `default` and any
 session reading right now. Settings from earlier versions (a single
