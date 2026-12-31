@@ -415,3 +415,12 @@ def test_stopped_and_playing_heard_the_other_way_round(player, monkeypatch):
     assert plugin._reads_through_media("default")
     fake.finish()
     assert len(_closings(said)) == 1
+
+
+def test_the_player_saves_the_place_with_the_bookmark(player):
+    """The sentence the player is at is kept with its number (#61)."""
+    plugin, bus, fake = player
+    _read(plugin, bus)
+    fake.go_to(5)
+    key = plugin._progress_key(plugin._last_content("default"))
+    assert plugin.settings["sessions"]["default"]["progress_place"][key] == SENTENCES[4:7]

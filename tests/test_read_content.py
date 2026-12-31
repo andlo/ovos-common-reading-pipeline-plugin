@@ -254,3 +254,58 @@ def test_nothing_is_dropped_when_there_is_no_story_to_pause(plugin):
 
     assert not [c for c in plugin.bus.emit.call_args_list
                 if c.args and c.args[0].msg_type == "mycroft.audio.speech.stop"]
+
+
+def test_continue_finds_the_sentence_when_the_introduction_is_gone(plugin):
+    """molbo (#61): the first story has an introduction the first time only.
+    Stopped in the story itself, "continue" goes on from the same sentence,
+    not from the same number."""
+    _wire(plugin)
+    candidate = _candidate()
+    key = CommonReadingPipeline._progress_key(candidate)
+    first = ["Welcome. This is how it works. Here is the story", "Fox came home. He ran. The end"]
+    plugin._fetch_content = MagicMock(return_value=first)
+    sentences = [s for p in first for s in module.split_sentences(p)]
+    plugin.settings["sessions"] = {"default": {
+        "progress": {key: 4}, "progress_splitter": {key: module.SPLITTER_VERSION},
+        "progress_place": {key: module.bookmark_place(sentences, 4)}}}  # stopped at "He ran."
+    plugin._fetch_content = MagicMock(return_value=["Fox came home. He ran. The end"])
+
+    _read(plugin, candidate, bookmark=4)
+
+    assert _spoken(plugin) == ["He ran.", "The end"]
+
+
+def test_continue_starts_over_when_the_text_is_another_one(plugin):
+    _wire(plugin)
+    candidate = _candidate()
+    key = CommonReadingPipeline._progress_key(candidate)
+    plugin.settings["sessions"] = {"default": {
+        "progress": {key: 1}, "progress_splitter": {key: module.SPLITTER_VERSION},
+        "progress_place": {key: ["Yesterday.", "The stars were kind.", "Go out."]}}}
+    plugin._fetch_content = MagicMock(return_value=["Today. The stars are busy. Stay in"])
+
+    _read(plugin, candidate, bookmark=1)
+
+    assert _spoken(plugin) == ["Today.", "The stars are busy.", "Stay in"]
+
+
+def test_the_place_is_saved_with_the_bookmark(plugin):
+    """Stopped after the first sentence: the place saved is the second."""
+    candidate = _candidate()
+    key = CommonReadingPipeline._progress_key(candidate)
+    plugin.speak_dialog = MagicMock()
+    message = session_message()
+    reading = plugin._begin_reading(message, candidate)
+
+    def say(*_a, **_kw):
+        report_end(plugin)
+        reading.stopped.set()
+    plugin.speak = MagicMock(side_effect=say)
+    plugin._fetch_content = MagicMock(return_value=["One. Two. Three"])
+
+    plugin._read_content(message, reading, 0)
+
+    entry = plugin.settings["sessions"]["default"]
+    assert entry["progress"][key] == 1
+    assert entry["progress_place"][key] == ["One.", "Two.", "Three"]

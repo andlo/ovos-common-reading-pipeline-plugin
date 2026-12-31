@@ -97,3 +97,53 @@ def test_an_old_bookmark_moves_to_the_first_word_not_yet_heard():
 ])
 def test_dotted_initials_do_not_end_a_sentence(text, expected):
     assert split_sentences(text) == expected
+
+
+# --- a bookmark in a text that has changed since the stop (#61) ---------------
+
+bookmark_place = module.bookmark_place
+find_bookmark = module.find_bookmark
+
+STORY = ["Once upon a time.", "There was a fox.", "Who is there?", "It was the hen.",
+         "Who is there?", "It was the wolf.", "The end."]
+
+
+def _moved(old, new, bookmark):
+    return find_bookmark(new, bookmark, bookmark_place(old, bookmark))
+
+
+def test_the_same_text_keeps_its_bookmark():
+    assert _moved(STORY, STORY, 3) == 3
+
+
+def test_something_put_in_front_moves_the_bookmark_along():
+    assert _moved(STORY, ["An introduction.", "And more of it."] + STORY, 3) == 5
+
+
+def test_something_taken_away_in_front_moves_the_bookmark_back():
+    # molbo: the introduction is only there the first time
+    with_intro = ["An introduction.", "And more of it.", "And more."] + STORY
+    assert _moved(with_intro, STORY, 6) == 3
+
+
+def test_a_repeated_sentence_is_found_by_the_ones_around_it():
+    # stopped at the second "Who is there?", and the text has one sentence more in front
+    assert _moved(STORY, ["A new start."] + STORY, 4) == 5
+    assert _moved(STORY, ["A new start."] + STORY, 2) == 3
+
+
+def test_a_completely_new_text_starts_from_the_beginning():
+    assert _moved(STORY, ["Today the stars say.", "Something else.", "Entirely."], 3) == 0
+
+
+def test_at_the_very_end_the_last_sentence_heard_is_found():
+    assert _moved(STORY, ["A new start."] + STORY, len(STORY)) == len(STORY) + 1
+
+
+def test_punctuation_and_case_do_not_hide_the_sentence():
+    assert _moved(STORY, ["Intro."] + [s.upper().rstrip(".?") for s in STORY], 3) == 4
+
+
+def test_a_bookmark_without_its_place_is_used_as_it_is():
+    assert find_bookmark(STORY, 3, None) == 3
+    assert find_bookmark(STORY, 0, bookmark_place(STORY, 2)) == 0
